@@ -42,7 +42,15 @@ import me.iacn.biliroaming.BiliBiliPackage.Companion.instance
 import me.iacn.biliroaming.hook.JsonHook
 import me.iacn.biliroaming.hook.SplashHook
 import me.iacn.biliroaming.utils.*
+import me.iacn.biliroaming.utils.UposReplaceHelper.PREF_AUTO_SELECT_UPOS
+import me.iacn.biliroaming.utils.UposReplaceHelper.PREF_CUSTOM_UPOS_HOST
+import me.iacn.biliroaming.utils.UposReplaceHelper.awaitInitComplete
+import me.iacn.biliroaming.utils.UposReplaceHelper.currentActiveHosts
 import me.iacn.biliroaming.utils.UposReplaceHelper.isLocatedCn
+import me.iacn.biliroaming.utils.UposReplaceHelper.lastAutoSelectSummary
+import me.iacn.biliroaming.utils.UposReplaceHelper.parseCustomUposHosts
+import me.iacn.biliroaming.utils.UposReplaceHelper.shortHostName
+import me.iacn.biliroaming.utils.UposReplaceHelper.showUposToast
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -91,6 +99,16 @@ class SettingDialog(context: Context) : AlertDialog.Builder(context) {
             findPreference("save_log")?.summary =
                 XposedInit.moduleRes.getString(R.string.save_log_summary).format(logFile.absolutePath)
             findPreference("custom_server")?.onPreferenceClickListener = this
+            findPreference("upos_host")?.onPreferenceChangeListener = this
+            findPreference(PREF_CUSTOM_UPOS_HOST)?.onPreferenceClickListener = this
+            findPreference(PREF_AUTO_SELECT_UPOS)?.onPreferenceChangeListener = this
+            updateUposSummaries()
+            if (prefs.getBoolean(PREF_AUTO_SELECT_UPOS, false) && lastAutoSelectSummary == null) {
+                scope.launch {
+                    withContext(Dispatchers.IO) { awaitInitComplete(6000L) }
+                    updateUposSummaries()
+                }
+            }
             findPreference("test_upos")?.onPreferenceClickListener = this
             findPreference("customize_bottom_bar")?.onPreferenceClickListener = this
             findPreference("pref_export")?.onPreferenceClickListener = this
@@ -218,9 +236,53 @@ class SettingDialog(context: Context) : AlertDialog.Builder(context) {
             if (currentServer !in serverList) {
                 scope.launch(Dispatchers.IO) {
                     val defaultServer =
-                        if (isLocatedCn) serverList[1] else """$1"""
+                        if (isLocatedCn) XposedInit.moduleRes.getString(R.string.hwb_host) else """$1"""
                     prefs.edit().putString("upos_host", defaultServer).apply()
                 }
+            }
+        }
+
+        private fun updateUposSummaries(selectedHostOverride: String? = null, autoSelectOverride: Boolean? = null) {
+            val entries = XposedInit.moduleRes.getStringArray(R.array.upos_entries)
+            val values = XposedInit.moduleRes.getStringArray(R.array.upos_values)
+            val currentHost = selectedHostOverride ?: prefs.getString("upos_host", null)
+            (findPreference("upos_host") as? ListPreference)?.apply {
+                if (currentHost != null && value != currentHost) {
+                    value = currentHost
+                }
+                val idx = values.indexOf(currentHost)
+                val label = if (idx in entries.indices) entries[idx] else currentHost.orEmpty()
+                val active = currentActiveHosts().joinToString(" / ") { shortHostName(it) }
+                summary = buildString {
+                    append(XposedInit.moduleRes.getString(R.string.custom_upos_summary))
+                    if (label.isNotEmpty()) append("\n当前选择：$label")
+                    if (active.isNotEmpty()) append("\n当前生效主/备：$active")
+                }
+            }
+
+            val customHosts = parseCustomUposHosts(prefs.getString(PREF_CUSTOM_UPOS_HOST, null))
+            findPreference(PREF_CUSTOM_UPOS_HOST)?.summary = if (customHosts.isNotEmpty()) {
+                val labels = customHosts.mapIndexed { i, h ->
+                    val role = if (i == 0) "主" else "备$i"
+                    "$role:${shortHostName(h)}"
+                }.joinToString(" / ")
+                "当前自定义：$labels（优先级高于上方列表）"
+            } else {
+                XposedInit.moduleRes.getString(R.string.custom_upos_host_summary)
+            }
+
+            val autoEnabled = autoSelectOverride ?: prefs.getBoolean(PREF_AUTO_SELECT_UPOS, false)
+            findPreference(PREF_AUTO_SELECT_UPOS)?.summary = buildString {
+                append(XposedInit.moduleRes.getString(R.string.auto_select_upos_summary))
+                val status = lastAutoSelectSummary
+                if (status != null) {
+                    append("\n$status")
+                } else if (autoEnabled) {
+                    append("\n已开启，将在下次冷启动时自动测速择优")
+                }
+            }
+            if (::adapter.isInitialized) {
+                adapter.notifyDataSetChanged()
             }
         }
 
@@ -371,6 +433,18 @@ class SettingDialog(context: Context) : AlertDialog.Builder(context) {
                 "add_custom_button" -> {
                     if (newValue as Boolean)
                         onAddCustomButtonClick()
+                }
+
+                "upos_host" -> {
+                    val newHost = newValue as? String
+                    if (parseCustomUposHosts(prefs.getString(PREF_CUSTOM_UPOS_HOST, null)).isNotEmpty()) {
+                        prefs.edit().remove(PREF_CUSTOM_UPOS_HOST).apply()
+                    }
+                    updateUposSummaries(selectedHostOverride = newHost)
+                }
+
+                PREF_AUTO_SELECT_UPOS -> {
+                    updateUposSummaries(autoSelectOverride = newValue as? Boolean)
                 }
             }
             return true
@@ -589,7 +663,55 @@ class SettingDialog(context: Context) : AlertDialog.Builder(context) {
         }
 
         private fun onTestUposClick(): Boolean {
-            SpeedTestDialog(activity, prefs).show()
+            SpeedTestDialog(activity, prefs) {
+                updateUposSummaries()
+            }.show()
+            return true
+        }
+
+        private fun onCustomUposHostClick(): Boolean {
+            val editText = EditText(activity).apply {
+                isSingleLine = false
+                minLines = 3
+                maxLines = 5
+                hint = XposedInit.moduleRes.getString(R.string.custom_upos_host_hint)
+                val existing = parseCustomUposHosts(prefs.getString(PREF_CUSTOM_UPOS_HOST, null))
+                setText(existing.joinToString("\n"))
+                setSelection(text.length)
+            }
+            val container = FrameLayout(activity).apply {
+                setPadding(20.dp, 8.dp, 20.dp, 0)
+                addView(editText)
+            }
+            AlertDialog.Builder(activity).apply {
+                setTitle(XposedInit.moduleRes.getString(R.string.custom_upos_host_title))
+                setView(container)
+                setPositiveButton(android.R.string.ok) { _, _ ->
+                    val hosts = parseCustomUposHosts(editText.text?.toString())
+                    prefs.edit().apply {
+                        if (hosts.isNotEmpty()) {
+                            putString(PREF_CUSTOM_UPOS_HOST, hosts.joinToString("\n"))
+                        } else {
+                            remove(PREF_CUSTOM_UPOS_HOST)
+                        }
+                    }.apply()
+                    updateUposSummaries()
+                    if (hosts.isNotEmpty()) {
+                        val names = hosts.joinToString(" / ") { shortHostName(it) }
+                        showUposToast("已设置自定义节点：$names（重启生效）")
+                    } else {
+                        showUposToast("已清除自定义 UPOS（重启生效）")
+                    }
+                }
+                setNeutralButton("清除") { _, _ ->
+                    prefs.edit()
+                        .remove(PREF_CUSTOM_UPOS_HOST)
+                        .apply()
+                    updateUposSummaries()
+                    showUposToast("已清除自定义 UPOS（重启生效）")
+                }
+                setNegativeButton(android.R.string.cancel, null)
+            }.show()
             return true
         }
 
@@ -955,6 +1077,7 @@ class SettingDialog(context: Context) : AlertDialog.Builder(context) {
             "version" -> onVersionClick()
             "update" -> onUpdateClick()
             "custom_server" -> onCustomServerClick()
+            PREF_CUSTOM_UPOS_HOST -> onCustomUposHostClick()
             "test_upos" -> onTestUposClick()
             "customize_bottom_bar" -> onCustomizeBottomBarClick()
             "pref_export" -> onPrefExportClick()

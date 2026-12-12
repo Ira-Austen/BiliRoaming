@@ -34,7 +34,7 @@
 
     <PreferenceCategory android:title="@string/cdn_category">
         <ListPreference
-            android:defaultValue="@string/ali_host"
+            android:defaultValue="@string/hwb_host"
             android:entries="@array/upos_entries"
             android:entryValues="@array/upos_values"
             android:key="upos_host"
@@ -42,9 +42,20 @@
             android:title="@string/custom_upos_title" />
 
         <Preference
+            android:key="custom_upos_host"
+            android:summary="@string/custom_upos_host_summary"
+            android:title="@string/custom_upos_host_title" />
+
+        <Preference
             android:key="test_upos"
             android:summary="@string/test_upos_summary"
             android:title="@string/test_upos_title" />
+
+        <SwitchPreference
+            android:defaultValue="false"
+            android:key="auto_select_upos"
+            android:summary="@string/auto_select_upos_summary"
+            android:title="@string/auto_select_upos_title" />
 
         <SwitchPreference
             android:key="force_upos"

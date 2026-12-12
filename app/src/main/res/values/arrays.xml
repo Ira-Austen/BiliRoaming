@@ -5,6 +5,7 @@
         <item>ali（阿里）</item>
         <item>alib（阿里）</item>
         <item>alio1（阿里）</item>
+        <item>estgoss（阿里）</item>
         <item>bos（百度）</item>
         <item>cos（腾讯）</item>
         <item>cosb（腾讯）</item>
@@ -28,6 +29,7 @@
         <item>@string/ali_host</item>
         <item>@string/alib_host</item>
         <item>@string/alio1_host</item>
+        <item>@string/estgoss_host</item>
         <item>@string/bos_host</item>
         <item>@string/cos_host</item>
         <item>@string/cosb_host</item>

@@ -1,18 +1,22 @@
 package me.iacn.biliroaming.hook
 
 import me.iacn.biliroaming.utils.Log
+import me.iacn.biliroaming.utils.UposReplaceHelper.enableAutoSelectUpos
 import me.iacn.biliroaming.utils.UposReplaceHelper.enableLivePcdnBlock
 import me.iacn.biliroaming.utils.UposReplaceHelper.enablePcdnBlock
 import me.iacn.biliroaming.utils.UposReplaceHelper.enableUposReplace
 import me.iacn.biliroaming.utils.UposReplaceHelper.forceUpos
 import me.iacn.biliroaming.utils.UposReplaceHelper.gotchaRegex
+import me.iacn.biliroaming.utils.UposReplaceHelper.hookTf
 import me.iacn.biliroaming.utils.UposReplaceHelper.initVideoUposList
 import me.iacn.biliroaming.utils.UposReplaceHelper.isNeedReplaceVideoUpos
 import me.iacn.biliroaming.utils.UposReplaceHelper.isOverseaUpos
 import me.iacn.biliroaming.utils.UposReplaceHelper.isPCdnUpos
 import me.iacn.biliroaming.utils.UposReplaceHelper.liveUpos
 import me.iacn.biliroaming.utils.UposReplaceHelper.replaceUpos
+import me.iacn.biliroaming.utils.UposReplaceHelper.startAutoSelectIfEnabled
 import me.iacn.biliroaming.utils.UposReplaceHelper.videoUposBackups
+import me.iacn.biliroaming.utils.UposReplaceHelper.videoUposBackupsFor
 import me.iacn.biliroaming.utils.from
 import me.iacn.biliroaming.utils.getObjectFieldOrNull
 import me.iacn.biliroaming.utils.getObjectFieldOrNullAs
@@ -23,8 +27,10 @@ import me.iacn.biliroaming.utils.setObjectField
 
 class UposReplaceHook(classLoader: ClassLoader) : BaseHook(classLoader) {
     override fun startHook() {
-        if (!enableUposReplace || !(forceUpos || enablePcdnBlock || enableLivePcdnBlock)) return
+        if (!enableUposReplace || !(forceUpos || enablePcdnBlock || enableLivePcdnBlock || enableAutoSelectUpos)) return
         Log.d("startHook: UposReplaceHook")
+        hookTf(mClassLoader)
+        startAutoSelectIfEnabled()
         "tv.danmaku.ijk.media.player.IjkMediaAsset\$MediaAssertSegment\$Builder".from(mClassLoader)
             ?.run {
                 hookBeforeConstructor(String::class.java, Int::class.javaPrimitiveType) { param ->
@@ -35,10 +41,13 @@ class UposReplaceHook(classLoader: ClassLoader) : BaseHook(classLoader) {
                         }
                     } else if (baseUrl.isNeedReplaceVideoUpos()) {
                         param.args[0] = baseUrl.replaceUpos()
+                    } else if ((enablePcdnBlock || forceUpos || enableAutoSelectUpos) && baseUrl.startsWith("http") && !baseUrl.isPCdnUpos()) {
+                        param.args[0] = baseUrl.replaceUpos(needReplace = false)
                     }
+                    Log.d("UposReplace baseUrl: ${android.net.Uri.parse(baseUrl).encodedAuthority} -> ${android.net.Uri.parse(param.args[0] as String).encodedAuthority}")
                 }
 
-                if (!(enablePcdnBlock || forceUpos)) return@run
+                if (!(enablePcdnBlock || forceUpos || enableAutoSelectUpos)) return@run
                 hookBeforeMethod("setBackupUrls", MutableCollection::class.java) { param ->
                     val mediaAssertSegment = param.thisObject.getObjectFieldOrNull("target")
                     val baseUrl =
@@ -58,6 +67,7 @@ class UposReplaceHook(classLoader: ClassLoader) : BaseHook(classLoader) {
                     reconstructBackupUposList(
                         baseUrl, backupUrls, mediaAssertSegment
                     ).takeIf { it.isNotEmpty() }?.let {
+                        Log.d("UposReplace backups: ${it.map { u -> android.net.Uri.parse(u).encodedAuthority }}")
                         param.args[0] = it
                     }
                 }
@@ -78,9 +88,11 @@ class UposReplaceHook(classLoader: ClassLoader) : BaseHook(classLoader) {
                 listOf(rawUrl.replaceUpos(videoUposBackups[0], rawUrl.isOverseaUpos()), baseUrl)
             } else emptyList()
         } else {
-            if (enablePcdnBlock || forceUpos || backupUrls.isEmpty() || rawUrl.isOverseaUpos()) {
+            if (enablePcdnBlock || forceUpos || enableAutoSelectUpos || backupUrls.isEmpty() || rawUrl.isOverseaUpos()) {
+                val baseHost = android.net.Uri.parse(baseUrl).encodedAuthority
+                val backups = videoUposBackupsFor(baseHost)
                 listOf(
-                    rawUrl.replaceUpos(videoUposBackups[0]), rawUrl.replaceUpos(videoUposBackups[1])
+                    rawUrl.replaceUpos(backups[0]), rawUrl.replaceUpos(backups[1])
                 )
             } else emptyList()
         }
