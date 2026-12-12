@@ -1,6 +1,8 @@
 package me.iacn.biliroaming.hook
 
+import android.net.Uri
 import me.iacn.biliroaming.utils.Log
+import me.iacn.biliroaming.utils.UposReplaceHelper.currentActiveHosts
 import me.iacn.biliroaming.utils.UposReplaceHelper.enableAutoSelectUpos
 import me.iacn.biliroaming.utils.UposReplaceHelper.enableLivePcdnBlock
 import me.iacn.biliroaming.utils.UposReplaceHelper.enablePcdnBlock
@@ -15,8 +17,6 @@ import me.iacn.biliroaming.utils.UposReplaceHelper.isPCdnUpos
 import me.iacn.biliroaming.utils.UposReplaceHelper.liveUpos
 import me.iacn.biliroaming.utils.UposReplaceHelper.replaceUpos
 import me.iacn.biliroaming.utils.UposReplaceHelper.startAutoSelectIfEnabled
-import me.iacn.biliroaming.utils.UposReplaceHelper.videoUposBackups
-import me.iacn.biliroaming.utils.UposReplaceHelper.videoUposBackupsFor
 import me.iacn.biliroaming.utils.from
 import me.iacn.biliroaming.utils.getObjectFieldOrNull
 import me.iacn.biliroaming.utils.getObjectFieldOrNullAs
@@ -44,7 +44,7 @@ class UposReplaceHook(classLoader: ClassLoader) : BaseHook(classLoader) {
                     } else if ((enablePcdnBlock || forceUpos || enableAutoSelectUpos) && baseUrl.startsWith("http") && !baseUrl.isPCdnUpos()) {
                         param.args[0] = baseUrl.replaceUpos(needReplace = false)
                     }
-                    Log.d("UposReplace baseUrl: ${android.net.Uri.parse(baseUrl).encodedAuthority} -> ${android.net.Uri.parse(param.args[0] as String).encodedAuthority}")
+                    Log.d("UposReplace baseUrl: ${Uri.parse(baseUrl).encodedAuthority} -> ${Uri.parse(param.args[0] as String).encodedAuthority}")
                 }
 
                 if (!(enablePcdnBlock || forceUpos || enableAutoSelectUpos)) return@run
@@ -52,22 +52,14 @@ class UposReplaceHook(classLoader: ClassLoader) : BaseHook(classLoader) {
                     val mediaAssertSegment = param.thisObject.getObjectFieldOrNull("target")
                     val baseUrl =
                         mediaAssertSegment?.getObjectFieldOrNullAs<String>("url").orEmpty()
-                    if (baseUrl.isEmpty()) return@hookBeforeMethod
-                    val backupUrls = if (param.args[0] == null) {
-                        if (baseUrl.contains("live-bvc")) return@hookBeforeMethod else {
-                            emptyList<String>()
-                        }
-                    } else {
-                        @Suppress("UNCHECKED_CAST")
-                        (param.args[0] as List<String>).filter { !it.isPCdnUpos() }
-                            .takeIf { backupUrls ->
-                                backupUrls.isEmpty() || !backupUrls.any { it.contains("live-bvc") }
-                            } ?: return@hookBeforeMethod
-                    }
+                    if (baseUrl.isEmpty() || baseUrl.contains("live-bvc")) return@hookBeforeMethod
+                    val backupUrls = (param.args[0] as? Collection<*>).orEmpty()
+                        .filterIsInstance<String>().filterNot { it.isPCdnUpos() }
+                    if (backupUrls.any { it.contains("live-bvc") }) return@hookBeforeMethod
                     reconstructBackupUposList(
                         baseUrl, backupUrls, mediaAssertSegment
-                    ).takeIf { it.isNotEmpty() }?.let {
-                        Log.d("UposReplace backups: ${it.map { u -> android.net.Uri.parse(u).encodedAuthority }}")
+                    )?.let {
+                        Log.d("UposReplace backups: ${it.map { u -> Uri.parse(u).encodedAuthority }}")
                         param.args[0] = it
                     }
                 }
@@ -75,26 +67,24 @@ class UposReplaceHook(classLoader: ClassLoader) : BaseHook(classLoader) {
     }
 
     override fun lateInitHook() {
-        initVideoUposList(mClassLoader)
+        initVideoUposList()
     }
 
     private fun reconstructBackupUposList(
         baseUrl: String, backupUrls: List<String>, mediaAssertSegment: Any?
-    ): List<String> {
+    ): List<String>? {
+        val hosts = currentActiveHosts()
+        if (hosts.isEmpty()) return null
         val rawUrl = backupUrls.firstOrNull() ?: baseUrl
-        return if (baseUrl.isPCdnUpos()) {
-            if (backupUrls.isNotEmpty()) {
-                mediaAssertSegment?.setObjectField("url", rawUrl.replaceUpos())
-                listOf(rawUrl.replaceUpos(videoUposBackups[0], rawUrl.isOverseaUpos()), baseUrl)
-            } else emptyList()
-        } else {
-            if (enablePcdnBlock || forceUpos || enableAutoSelectUpos || backupUrls.isEmpty() || rawUrl.isOverseaUpos()) {
-                val baseHost = android.net.Uri.parse(baseUrl).encodedAuthority
-                val backups = videoUposBackupsFor(baseHost)
-                listOf(
-                    rawUrl.replaceUpos(backups[0]), rawUrl.replaceUpos(backups[1])
-                )
-            } else emptyList()
+        if (baseUrl.isPCdnUpos()) {
+            if (backupUrls.isEmpty()) return null
+            mediaAssertSegment?.setObjectField("url", rawUrl.replaceUpos(hosts.first()))
+            val backup = hosts.getOrNull(1)?.let {
+                rawUrl.replaceUpos(it, enableAutoSelectUpos || rawUrl.isOverseaUpos())
+            }
+            return listOfNotNull(backup, baseUrl)
         }
+        val baseHost = Uri.parse(baseUrl).encodedAuthority
+        return hosts.filter { it != baseHost }.take(2).map { rawUrl.replaceUpos(it) }
     }
 }

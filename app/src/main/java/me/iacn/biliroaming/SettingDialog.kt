@@ -44,10 +44,9 @@ import me.iacn.biliroaming.hook.SplashHook
 import me.iacn.biliroaming.utils.*
 import me.iacn.biliroaming.utils.UposReplaceHelper.PREF_AUTO_SELECT_UPOS
 import me.iacn.biliroaming.utils.UposReplaceHelper.PREF_CUSTOM_UPOS_HOST
-import me.iacn.biliroaming.utils.UposReplaceHelper.awaitInitComplete
 import me.iacn.biliroaming.utils.UposReplaceHelper.currentActiveHosts
-import me.iacn.biliroaming.utils.UposReplaceHelper.isLocatedCn
 import me.iacn.biliroaming.utils.UposReplaceHelper.lastAutoSelectSummary
+import me.iacn.biliroaming.utils.UposReplaceHelper.onInitComplete
 import me.iacn.biliroaming.utils.UposReplaceHelper.parseCustomUposHosts
 import me.iacn.biliroaming.utils.UposReplaceHelper.shortHostName
 import me.iacn.biliroaming.utils.UposReplaceHelper.showUposToast
@@ -55,6 +54,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URL
+import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
 
@@ -63,6 +63,7 @@ class SettingDialog(context: Context) : AlertDialog.Builder(context) {
     class PrefsFragment : PreferenceFragment(), Preference.OnPreferenceChangeListener,
         Preference.OnPreferenceClickListener {
         private val scope = MainScope()
+        private var defaultUposJob: Job? = null
         private lateinit var prefs: SharedPreferences
         private lateinit var biliprefs: SharedPreferences
         private var counter: Int = 0
@@ -103,10 +104,9 @@ class SettingDialog(context: Context) : AlertDialog.Builder(context) {
             findPreference(PREF_CUSTOM_UPOS_HOST)?.onPreferenceClickListener = this
             findPreference(PREF_AUTO_SELECT_UPOS)?.onPreferenceChangeListener = this
             updateUposSummaries()
-            if (prefs.getBoolean(PREF_AUTO_SELECT_UPOS, false) && lastAutoSelectSummary == null) {
-                scope.launch {
-                    withContext(Dispatchers.IO) { awaitInitComplete(6000L) }
-                    updateUposSummaries()
+            if (prefs.getBoolean(PREF_AUTO_SELECT_UPOS, false)) {
+                onInitComplete {
+                    scope.launch { updateUposSummaries() }
                 }
             }
             findPreference("test_upos")?.onPreferenceClickListener = this
@@ -234,10 +234,14 @@ class SettingDialog(context: Context) : AlertDialog.Builder(context) {
             val currentServer = prefs.getString("upos_host", null).orEmpty()
             val serverList = XposedInit.moduleRes.getStringArray(R.array.upos_values)
             if (currentServer !in serverList) {
-                scope.launch(Dispatchers.IO) {
+                defaultUposJob = scope.launch {
+                    val country = withContext(Dispatchers.IO) {
+                        runCatchingOrNull { XposedInit.country.get(5L, TimeUnit.SECONDS) } ?: "cn"
+                    }
                     val defaultServer =
-                        if (isLocatedCn) XposedInit.moduleRes.getString(R.string.hwb_host) else """$1"""
+                        if (country == "cn") XposedInit.moduleRes.getString(R.string.hwb_host) else """$1"""
                     prefs.edit().putString("upos_host", defaultServer).apply()
+                    updateUposSummaries()
                 }
             }
         }
@@ -436,6 +440,7 @@ class SettingDialog(context: Context) : AlertDialog.Builder(context) {
                 }
 
                 "upos_host" -> {
+                    defaultUposJob?.cancel()
                     val newHost = newValue as? String
                     if (parseCustomUposHosts(prefs.getString(PREF_CUSTOM_UPOS_HOST, null)).isNotEmpty()) {
                         prefs.edit().remove(PREF_CUSTOM_UPOS_HOST).apply()
@@ -664,6 +669,7 @@ class SettingDialog(context: Context) : AlertDialog.Builder(context) {
 
         private fun onTestUposClick(): Boolean {
             SpeedTestDialog(activity, prefs) {
+                defaultUposJob?.cancel()
                 updateUposSummaries()
             }.show()
             return true

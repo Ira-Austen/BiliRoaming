@@ -9,10 +9,10 @@ import me.iacn.biliroaming.network.BiliRoamingApi.CustomServerException
 import me.iacn.biliroaming.network.BiliRoamingApi.getPlayUrl
 import me.iacn.biliroaming.network.BiliRoamingApi.getSeason
 import me.iacn.biliroaming.utils.*
+import me.iacn.biliroaming.utils.UposReplaceHelper.currentActiveHosts
 import me.iacn.biliroaming.utils.UposReplaceHelper.enableUposReplace
 import me.iacn.biliroaming.utils.UposReplaceHelper.isPCdnUpos
 import me.iacn.biliroaming.utils.UposReplaceHelper.replaceUpos
-import me.iacn.biliroaming.utils.UposReplaceHelper.videoUposBackups
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -1112,17 +1112,15 @@ class BangumiPlayUrlHook(classLoader: ClassLoader) : BaseHook(classLoader) {
     private fun reconstructVideoInfoUpos(
         baseUrl: String, backupUrls: List<String>
     ): Pair<String, List<String>> {
-        val filteredBackupUrls = backupUrls.filter { !it.isPCdnUpos() }
-        val rawUrl = filteredBackupUrls.firstOrNull() ?: baseUrl
-        return if (baseUrl.isPCdnUpos()) {
-            if (filteredBackupUrls.isNotEmpty()) {
-                rawUrl.replaceUpos() to listOf(rawUrl.replaceUpos(videoUposBackups[0]), baseUrl)
-            } else baseUrl to backupUrls
-        } else {
-            baseUrl.replaceUpos() to listOf(
-                rawUrl.replaceUpos(videoUposBackups[0]),
-                rawUrl.replaceUpos(videoUposBackups[1])
-            )
+        val hosts = currentActiveHosts()
+        if (hosts.isEmpty()) return baseUrl to backupUrls.toList()
+        val backup = backupUrls.firstOrNull { !it.isPCdnUpos() }
+        if (baseUrl.isPCdnUpos()) {
+            if (backup == null) return baseUrl to backupUrls.toList()
+            val replacement = hosts.getOrNull(1)?.let { backup.replaceUpos(it) }
+            return backup.replaceUpos(hosts.first()) to listOfNotNull(replacement, baseUrl)
         }
+        val rawUrl = backup ?: baseUrl
+        return baseUrl.replaceUpos(hosts.first()) to hosts.drop(1).map { rawUrl.replaceUpos(it) }
     }
 }

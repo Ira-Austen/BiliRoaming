@@ -36,9 +36,8 @@ object UposReplaceHelper {
     const val PREF_CUSTOM_UPOS_HOST = "custom_upos_host"
     const val PREF_AUTO_SELECT_UPOS = "auto_select_upos"
 
-    val isLocatedCn by lazy {
-        (runCatchingOrNull { XposedInit.country.get(5L, TimeUnit.SECONDS) } ?: "cn") == "cn"
-    }
+    private val isLocatedCn: Boolean
+        get() = (runCatchingOrNull { XposedInit.country.getNow("cn") } ?: "cn") == "cn"
 
     val forceUpos = sPrefs.getBoolean("force_upos", false)
     val enablePcdnBlock = sPrefs.getBoolean("block_pcdn", false)
@@ -50,13 +49,14 @@ object UposReplaceHelper {
         private set
 
     private val initStarted = AtomicBoolean(false)
-    private lateinit var videoUposList: CompletableFuture<List<String>>
+    private val videoUposList = CompletableFuture<List<String>?>()
     private val customVideoUposList = parseCustomUposHosts(sPrefs.getString(PREF_CUSTOM_UPOS_HOST, null))
-    private val mainVideoUpos =
-        customVideoUposList.firstOrNull()
-            ?: sPrefs.getString("upos_host", null)
-            ?: if (isLocatedCn) hwbHost else aliovHost
-    private val extraVideoUposList = when {
+    private val configuredVideoUpos = customVideoUposList.firstOrNull() ?: sPrefs.getString("upos_host", null)
+    val enableUposReplace = configuredVideoUpos != "\$1"
+    private val mainVideoUpos: String
+        get() = configuredVideoUpos ?: if (isLocatedCn) hwbHost else aliovHost
+
+    private fun extraVideoUposList(mainVideoUpos: String) = when {
         mainVideoUpos.contains("ali") || mainVideoUpos.contains("estgoss") ->
             listOf(hwbHost, coso1Host)
         mainVideoUpos.contains("cos") ->
@@ -66,36 +66,18 @@ object UposReplaceHelper {
         else ->
             if (isLocatedCn) listOf(hwbHost, coso1Host) else listOf(aliHost, hkBcacheHost)
     }
-    private val videoUposBase by lazy {
-        runCatchingOrNull { videoUposList.get(500L, TimeUnit.MILLISECONDS) }?.firstOrNull()
-            ?: mainVideoUpos
-    }
-    val videoUposBackups by lazy {
-        runCatchingOrNull { videoUposList.get(500L, TimeUnit.MILLISECONDS) }
-            ?.takeIf { it.size >= 3 }?.subList(1, 3)
-            ?: (customVideoUposList.drop(1) + extraVideoUposList).distinct().take(2)
-    }
 
     fun currentActiveHosts(): List<String> {
-        val list = if (::videoUposList.isInitialized && videoUposList.isDone) {
-            runCatchingOrNull { videoUposList.getNow(null) }
-        } else null
-        return (list ?: (customVideoUposList + listOf(mainVideoUpos) + extraVideoUposList))
-            .filter { it != "\$1" }
-            .distinct()
-            .take(3)
-    }
-
-    fun videoUposBackupsFor(excludeHost: String?): List<String> {
-        val candidates = runCatchingOrNull { videoUposList.get(500L, TimeUnit.MILLISECONDS) }
-            ?: (customVideoUposList + listOf(mainVideoUpos) + extraVideoUposList)
-        val filtered = candidates.filter { it != excludeHost && it != "\$1" }.distinct()
-        return if (filtered.size >= 2) filtered.take(2) else videoUposBackups
+        if (!enableUposReplace) return emptyList()
+        val resolved = videoUposList.getNow(null)
+        // 测速完成后只使用验证通过的节点。空列表表示全部失败，保留原播放地址。
+        if (enableAutoSelectUpos && resolved != null) return resolved
+        val main = mainVideoUpos
+        return (customVideoUposList + main + resolved.orEmpty() + extraVideoUposList(main))
+            .filter { it != "\$1" }.distinct().take(3)
     }
 
     const val liveUpos = "c1--cn-gotcha01.bilivideo.com"
-
-    val enableUposReplace = (mainVideoUpos != "\$1")
 
     private val overseaVideoUposRegex by lazy {
         Regex("""(akamai|(ali|hw|cos)\w*ov|hk-eq-bcache|bstar1)""")
@@ -133,42 +115,25 @@ object UposReplaceHelper {
         if (!(enableAutoSelectUpos && enableUposReplace)) return
         if (!initStarted.compareAndSet(false, true)) return
         Log.d("startAutoSelectIfEnabled: main=$mainVideoUpos")
-        val baseList = buildBaseList()
-        val future = CompletableFuture<List<String>>()
-        videoUposList = future
         Thread({
             try {
                 val candidates = (customVideoUposList + listOf(
                     mainVideoUpos, tfHwHost, tfTxHost, hwbHost, coso1Host, estgossHost, aliHost
                 )).filter { it != "\$1" && !it.isPCdnUpos() }.distinct().take(7)
                 val selected = resolveAutoSelectedUpos(candidates)
-                val merged = if (selected.isNotEmpty()) (selected + baseList).distinct() else baseList
-                Log.d("initVideoUposList (auto): $merged")
-                future.complete(merged)
+                videoUposList.complete(selected)
+                Log.d("initVideoUposList (auto): ${currentActiveHosts()}")
             } catch (t: Throwable) {
                 Log.e(t)
-                future.complete(baseList)
+                videoUposList.complete(null)
             }
         }, "BiliRoaming-UposInit").apply { isDaemon = true }.start()
     }
 
-    private fun buildBaseList(): MutableList<String> = mutableListOf<String>().apply {
-        addAll(customVideoUposList)
-        if (enableUposReplace && mainVideoUpos !in this) add(mainVideoUpos)
-        addAll(extraVideoUposList.filter { it !in this })
-    }
-
-    fun initVideoUposList(mClassLoader: ClassLoader) {
+    fun initVideoUposList() {
+        if (!enableUposReplace || enableAutoSelectUpos || customVideoUposList.size >= 3) return
         if (!initStarted.compareAndSet(false, true)) return
-        val baseList = buildBaseList()
-        if (customVideoUposList.size >= 3) {
-            Log.d("initVideoUposList (custom3): $baseList")
-            videoUposList = CompletableFuture.completedFuture(baseList)
-            return
-        }
         Log.d("initVideoUposList (late) start: main=$mainVideoUpos")
-        val future = CompletableFuture<List<String>>()
-        videoUposList = future
         Thread({
             try {
                 val bCacheRegex = Regex("""cn-.*\.bilivideo""")
@@ -205,26 +170,18 @@ object UposReplaceHelper {
                 }?.mapNotNull { Uri.parse(it).encodedAuthority }?.distinct()
                     ?.filter { !it.isPCdnUpos() }.orEmpty()
 
-                val finalList = mutableListOf<String>().apply {
-                    addAll(customVideoUposList)
-                    if (enableUposReplace && mainVideoUpos !in this) add(mainVideoUpos)
-                    val nonBCache = officialList.filter { !it.contains(bCacheRegex) }
-                    addAll((nonBCache.ifEmpty { officialList }).filter { it !in this })
-                    addAll(extraVideoUposList.filter { it !in this })
-                }
-                Log.d("initVideoUposList: $finalList")
-                future.complete(finalList)
+                val nonBCache = officialList.filter { !it.contains(bCacheRegex) }
+                videoUposList.complete(nonBCache.ifEmpty { officialList })
+                Log.d("initVideoUposList: ${currentActiveHosts()}")
             } catch (t: Throwable) {
                 Log.e(t)
-                future.complete(baseList)
+                videoUposList.complete(null)
             }
         }, "BiliRoaming-UposInit").apply { isDaemon = true }.start()
     }
 
-    fun awaitInitComplete(timeoutMs: Long = 5000L) {
-        if (::videoUposList.isInitialized && !videoUposList.isDone) {
-            runCatchingOrNull { videoUposList.get(timeoutMs, TimeUnit.MILLISECONDS) }
-        }
+    fun onInitComplete(action: () -> Unit) {
+        if (initStarted.get()) videoUposList.thenRun { action() }
     }
 
     fun showUposToast(msg: String, delayMs: Long = 0L) {
@@ -239,13 +196,13 @@ object UposReplaceHelper {
         }, delayMs)
     }
 
-    private fun resolveAutoSelectedUpos(candidates: List<String>): List<String> {
+    private fun resolveAutoSelectedUpos(candidates: List<String>): List<String>? {
         val testUrl = fetchPublicTestStreamUrl()
         Log.d("autoSelectUpos testUrl ready=${testUrl != null}")
         if (testUrl == null) {
-            lastAutoSelectSummary = "本次冷启动测速失败（无法获取测试流），已使用默认配置"
-            showUposToast("自动择优 UPOS：获取测试流失败，已回退默认节点", delayMs = 1200L)
-            return emptyList()
+            lastAutoSelectSummary = "本次冷启动测速失败（无法获取测试流），沿用原配置"
+            showUposToast("自动择优 UPOS：获取测试流失败，沿用原配置", delayMs = 1200L)
+            return null
         }
         val pool = Executors.newFixedThreadPool(candidates.size.coerceAtLeast(1))
         val deadline = System.currentTimeMillis() + 3500L
@@ -276,8 +233,8 @@ object UposReplaceHelper {
             lastAutoSelectSummary = "本次冷启动择优：$detail$extra"
             showUposToast("自动择优 UPOS：$detail", delayMs = 1200L)
         } else {
-            lastAutoSelectSummary = "本次冷启动测速无可用直连节点，已回退默认配置"
-            showUposToast("自动择优 UPOS：无可用直连节点，已回退默认配置", delayMs = 1200L)
+            lastAutoSelectSummary = "本次冷启动测速无可用直连节点，保留原播放地址"
+            showUposToast("自动择优 UPOS：无可用直连节点，保留原播放地址", delayMs = 1200L)
         }
         return top3.map { it.first }
     }
@@ -316,12 +273,9 @@ object UposReplaceHelper {
     ): UposProbeResult {
         var conn: HttpURLConnection? = null
         return try {
-            val targetUrl = if (upos == "\$1") {
-                rawUrl.replaceUpos(needReplace = false)
-            } else {
-                rawUrl.replaceUpos(upos = upos, needReplace = true)
-            }
-            conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+            // 测速必须直连候选域名，不能让播放地址中的 xy_usource 覆盖它。
+            val targetUrl = if (upos == "\$1") rawUrl else Uri.parse(rawUrl).replaceUpos(upos).toString()
+            conn = (URL(targetUrl.replaceUposBw()).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
@@ -376,14 +330,19 @@ object UposReplaceHelper {
                 isOverseaUpos()
         }
 
-    fun String.replaceUpos(
-        upos: String = videoUposBase, needReplace: Boolean = true
-    ): String {
-        fun String.replaceUposBw(): String = replace(urlBwRegex, "bw=1280000")
+    private fun String.replaceUposBw(): String = replace(urlBwRegex, "bw=1280000")
 
+    fun String.replaceUpos(
+        upos: String? = currentActiveHosts().firstOrNull(), needReplace: Boolean = true
+    ): String {
+        if (upos == null) return this
         return if (needReplace) {
             val uri = Uri.parse(this)
-            val newUpos = uri.getQueryParameter("xy_usource") ?: upos
+            val newUpos = if (enableAutoSelectUpos && upos != liveUpos) {
+                upos
+            } else {
+                uri.getQueryParameter("xy_usource") ?: upos
+            }
             uri.replaceUpos(newUpos).toString().replaceUposBw()
         } else replaceUposBw()
     }

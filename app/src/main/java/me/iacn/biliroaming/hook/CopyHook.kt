@@ -97,17 +97,20 @@ class CopyHook(classLoader: ClassLoader) : BaseHook(classLoader) {
         }
 
         val commentCopyHook = fun(param: MethodHookParam, idName: String): Any? {
-            val clickedView = param.args[0] as? View ?: return true
+            val clickedView = param.args[0] as? View
             if (clickedView is FrameLayout ||
-                clickedView.javaClass.name == "com.bilibili.app.comm.comment2.widget.PendantAvatarLayout"
+                clickedView?.javaClass?.name == "com.bilibili.app.comm.comment2.widget.PendantAvatarLayout"
             ) return param.invokeOriginalMethod()
             if (!enhanceLongClickCopy && !copyComment) return true
-            findCommentTextView(clickedView, idName)?.let { view ->
-                (view.getFirstFieldByExactTypeOrNull<CharSequence>()
-                    ?: (view as? TextView)?.text)?.also { text ->
-                    showCopyDialog(view.context, text, param)
-                }
-            } ?: Log.toast("找不到评论内容", true)
+            val view = clickedView?.let { findCommentTextView(it, idName) }
+            val text = view?.getFirstFieldByExactTypeOrNull<CharSequence>()?.takeIf { it.isNotBlank() }
+                ?: (view as? TextView)?.text
+            if (view == null || text.isNullOrBlank()) {
+                if (!removeLongClickCopy) return param.invokeOriginalMethod()
+                Log.toast("找不到评论内容", true)
+                return true
+            }
+            showCopyDialog(view.context, text, param)
             return true
         }
         instance.commentCopyClass?.replaceMethod("onLongClick", View::class.java) {
