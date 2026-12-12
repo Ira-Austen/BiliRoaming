@@ -8,6 +8,7 @@ import android.widget.TextView
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedHelpers
 import me.iacn.biliroaming.utils.currentContext
+import me.iacn.biliroaming.utils.findClassOrNull
 import me.iacn.biliroaming.utils.getResId
 import me.iacn.biliroaming.utils.sPrefs
 
@@ -15,13 +16,29 @@ import me.iacn.biliroaming.utils.sPrefs
 class CopyCommentHook(classLoader: ClassLoader) : BaseHook(classLoader) {
     override fun startHook() {
         if (!sPrefs.getBoolean("copy_comment", false)) return
+        val holderClass =
+            "com.bilibili.app.comment3.ui.widget.menu.CommentMoreMenuItemHolder".findClassOrNull(mClassLoader)
+                ?: return
+        val menuItemClass =
+            "com.bilibili.app.comment3.data.model.CommentItem\$MenuItem".findClassOrNull(mClassLoader)
+                ?: return
+        val function1Class =
+            "kotlin.jvm.functions.Function1".findClassOrNull(mClassLoader)
+                ?: return
+        if (XposedHelpers.findMethodExactIfExists(
+                holderClass,
+                "y3",
+                function1Class,
+                menuItemClass,
+                View::class.java
+            ) == null
+        ) return
         XposedHelpers.findAndHookMethod(
-            "com.bilibili.app.comment3.ui.widget.menu.CommentMoreMenuItemHolder",
-            mClassLoader,
+            holderClass,
             "y3",
-            "kotlin.jvm.functions.Function1",
-            "com.bilibili.app.comment3.data.model.CommentItem\$MenuItem",
-            "android.view.View",  // ConstraintLayout
+            function1Class,
+            menuItemClass,
+            View::class.java,  // ConstraintLayout
             object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     super.afterHookedMethod(param)
@@ -32,7 +49,7 @@ class CopyCommentHook(classLoader: ClassLoader) : BaseHook(classLoader) {
                     val clipboard =
                         currentContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     // 实在是找不到了。那你就说有没有获取到吧
-                    val txt = clipboard.primaryClip!!.getItemAt(0).text
+                    val txt = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text ?: return
                     AlertDialog.Builder(view.context, getResId("AppTheme.Dialog.Alert", "style"))
                         .run {
                             setTitle("自由复制内容")

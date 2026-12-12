@@ -7,6 +7,7 @@ import android.content.Intent
 import android.text.SpannableStringBuilder
 import android.text.style.ClickableSpan
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.PopupWindow
 import android.widget.TextView
@@ -25,56 +26,85 @@ class CopyHook(classLoader: ClassLoader) : BaseHook(classLoader) {
         )
     }
 
-    private val enhanceLongClickCopy = sPrefs.getBoolean("comment_copy_enhance", false)
+    private val removeLongClickCopy = sPrefs.getBoolean("comment_copy", false)
+    private val enhanceLongClickCopy = removeLongClickCopy && sPrefs.getBoolean("comment_copy_enhance", false)
+    private val copyComment = sPrefs.getBoolean("copy_comment", false)
+
+    private fun findCommentTextView(view: View, idName: String): View? {
+        fun isCommentTextView(v: View): Boolean =
+            instance.commentSpanTextViewClass?.isInstance(v) == true ||
+                instance.commentSpanEllipsisTextViewClass?.isInstance(v) == true
+
+        val id = getId(idName)
+        if (id != 0) {
+            view.findViewById<View>(id)?.takeIf(::isCommentTextView)?.let { return it }
+        }
+        if (isCommentTextView(view)) return view
+        if (view is ViewGroup) {
+            val queue = ArrayDeque<ViewGroup>()
+            queue.add(view)
+            while (queue.isNotEmpty()) {
+                val group = queue.removeFirst()
+                for (i in 0 until group.childCount) {
+                    val child = group.getChildAt(i)
+                    if (isCommentTextView(child)) return child
+                    if (child is ViewGroup) queue.add(child)
+                }
+            }
+        }
+        return null
+    }
 
     override fun startHook() {
-        if (!sPrefs.getBoolean("comment_copy", false)) return
-        instance.descCopyView().zip(instance.descCopy()).forEach { p ->
-            val clazz = p.first ?: return@forEach
-            val method = p.second ?: return@forEach
-            clazz.replaceMethod(
-                method,
-                View::class.java,
-                ClickableSpan::class.java
-            ) { param ->
-                if (!enhanceLongClickCopy) return@replaceMethod Unit
+        if (!removeLongClickCopy && !copyComment) return
+        if (removeLongClickCopy) {
+            instance.descCopyView().zip(instance.descCopy()).forEach { p ->
+                val clazz = p.first ?: return@forEach
+                val method = p.second ?: return@forEach
+                clazz.replaceMethod(
+                    method,
+                    View::class.java,
+                    ClickableSpan::class.java
+                ) { param ->
+                    if (!enhanceLongClickCopy) return@replaceMethod Unit
 
-                param.thisObject.getFirstFieldByExactTypeOrNull<SpannableStringBuilder>()?.let {
-                    val view = param.args[0] as View
-                    showCopyDialog(view.context, it, param)
-                } ?: (param.args[0] as? TextView)?.let { tv ->
-                    showCopyDialog(tv.context, tv.text, param)
+                    param.thisObject.getFirstFieldByExactTypeOrNull<SpannableStringBuilder>()?.let {
+                        val view = param.args[0] as View
+                        showCopyDialog(view.context, it, param)
+                    } ?: (param.args[0] as? TextView)?.let { tv ->
+                        showCopyDialog(tv.context, tv.text, param)
+                    }
+                }
+            }
+
+            instance.dynamicDescHolderListeners().forEach { c ->
+                c?.replaceMethod("onLongClick", View::class.java) { param ->
+                    if (!enhanceLongClickCopy)
+                        return@replaceMethod true
+                    val itemView = param.args[0] as? View
+                    DYNAMIC_COPYABLE_IDS.asSequence().firstNotNullOfOrNull { n ->
+                        getId(n).takeIf { it != 0 }?.let { itemView?.findViewById<TextView>(it) }
+                    }?.let { v ->
+                        (if (instance.ellipsizingTextViewClass?.isInstance(v) == true) {
+                            v.getFirstFieldByExactTypeOrNull()
+                        } else v.text)?.also { text ->
+                            showCopyDialog(v.context, text, param)
+                        }
+                    } ?: Log.toast("找不到动态内容", true)
+                    true
                 }
             }
         }
 
-        instance.dynamicDescHolderListeners().forEach { c ->
-            c?.replaceMethod("onLongClick", View::class.java) { param ->
-                if (!enhanceLongClickCopy)
-                    return@replaceMethod true
-                val itemView = param.args[0] as? View
-                DYNAMIC_COPYABLE_IDS.asSequence().firstNotNullOfOrNull { n ->
-                    getId(n).takeIf { it != 0 }?.let { itemView?.findViewById<TextView>(it) }
-                }?.let { v ->
-                    (if (instance.ellipsizingTextViewClass?.isInstance(v) == true) {
-                        v.getFirstFieldByExactTypeOrNull()
-                    } else v.text)?.also { text ->
-                        showCopyDialog(v.context, text, param)
-                    }
-                } ?: Log.toast("找不到动态内容", true)
-                true
-            }
-        }
-
         val commentCopyHook = fun(param: MethodHookParam, idName: String): Any? {
-            if (!enhanceLongClickCopy) return true
-            if (param.args[0] is FrameLayout) return param.invokeOriginalMethod()
-            (param.args[0] as? View)?.findViewById<View>(getId(idName))?.let {
-                if (instance.commentSpanTextViewClass?.isInstance(it) == true ||
-                    instance.commentSpanEllipsisTextViewClass?.isInstance(it) == true
-                ) it else null
-            }?.let { view ->
-                view.getFirstFieldByExactTypeOrNull<CharSequence>()?.also { text ->
+            val clickedView = param.args[0] as? View ?: return true
+            if (clickedView is FrameLayout ||
+                clickedView.javaClass.name == "com.bilibili.app.comm.comment2.widget.PendantAvatarLayout"
+            ) return param.invokeOriginalMethod()
+            if (!enhanceLongClickCopy && !copyComment) return true
+            findCommentTextView(clickedView, idName)?.let { view ->
+                (view.getFirstFieldByExactTypeOrNull<CharSequence>()
+                    ?: (view as? TextView)?.text)?.also { text ->
                     showCopyDialog(view.context, text, param)
                 }
             } ?: Log.toast("找不到评论内容", true)
@@ -87,16 +117,18 @@ class CopyHook(classLoader: ClassLoader) : BaseHook(classLoader) {
             commentCopyHook(it, "comment_message")
         }
 
-        instance.comment3CopyClass?.let { c ->
-            instance.comment3Copy()?.let { m ->
-                instance.comment3ViewIndex().let { i ->
-                    c.replaceAllMethods(m) { param ->
-                        if (!enhanceLongClickCopy) return@replaceAllMethods true
-                        val view = param.args[i] as View
-                        view.getFirstFieldByExactTypeOrNull<CharSequence>()?.also { text ->
-                            showCopyDialog(view.context, text, param)
+        if (removeLongClickCopy) {
+            instance.comment3CopyClass?.let { c ->
+                instance.comment3Copy()?.let { m ->
+                    instance.comment3ViewIndex().let { i ->
+                        c.replaceAllMethods(m) { param ->
+                            if (!enhanceLongClickCopy) return@replaceAllMethods true
+                            val view = param.args[i] as View
+                            view.getFirstFieldByExactTypeOrNull<CharSequence>()?.also { text ->
+                                showCopyDialog(view.context, text, param)
+                            }
+                            return@replaceAllMethods true
                         }
-                        return@replaceAllMethods true
                     }
                 }
             }

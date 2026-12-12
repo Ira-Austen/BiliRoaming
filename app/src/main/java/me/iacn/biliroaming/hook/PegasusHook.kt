@@ -631,13 +631,15 @@ class PegasusHook(classLoader: ClassLoader) : BaseHook(classLoader) {
             param.result.callMethod("ensureRelatesIsMutable")
             param.result.callMethodAs<MutableList<Any>>("getRelatesList").filter()
         }
-        instance.viewMossClass?.hookAfterMethod(
-            if (instance.useNewMossFunc) "executeRelatesFeed" else "relatesFeed",
-            "com.bapis.bilibili.app.view.v1.RelatesFeedReq"
-        ) { param ->
-            param.result ?: return@hookAfterMethod
-            param.result.callMethod("ensureListIsMutable")
-            param.result.callMethodAs<MutableList<Any>>("getListList").filter()
+        "com.bapis.bilibili.app.view.v1.RelatesFeedReq".findClassOrNull(mClassLoader)?.let { relatesFeedReqClass ->
+            instance.viewMossClass?.hookAfterMethod(
+                if (instance.useNewMossFunc) "executeRelatesFeed" else "relatesFeed",
+                relatesFeedReqClass
+            ) { param ->
+                param.result ?: return@hookAfterMethod
+                param.result.callMethod("ensureListIsMutable")
+                param.result.callMethodAs<MutableList<Any>>("getListList").filter()
+            }
         }
 
         instance.viewUniteMossClass?.run {

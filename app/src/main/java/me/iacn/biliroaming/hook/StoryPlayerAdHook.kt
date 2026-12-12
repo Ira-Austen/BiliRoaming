@@ -15,8 +15,9 @@ class StoryPlayerAdHook(classLoader: ClassLoader) : BaseHook(classLoader) {
 
         Log.d("startHook: StoryPlayerAd, purifyTags: $purifyTags")
 
+        val addVideo = instance.addVideo() ?: return
         instance.storyPagerPlayerClass?.hookBeforeMethod(
-            instance.addVideo(), List::class.java) { params ->
+            addVideo, List::class.java) { params ->
                 val storyDetailList = params.args[0] as? MutableList<*> ?: return@hookBeforeMethod
                 val toRemove = mutableListOf<Any>()
 

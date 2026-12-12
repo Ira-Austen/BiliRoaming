@@ -77,7 +77,7 @@ class StartActivityHook(classLoader: ClassLoader) : BaseHook(classLoader) {
                 // 兼容旧版
                 intent.component = ComponentName(
                     intent.component?.packageName ?: packageName,
-                    "com.bilibili.video.videodetail.VideoDetailsActivity"
+                    instance.videoDetailsActivityName
                 )
                 intent.data = Uri.parse(uri.replace("bilibili://story/", "bilibili://video/"))
             }

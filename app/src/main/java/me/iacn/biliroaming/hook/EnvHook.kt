@@ -21,9 +21,11 @@ class EnvHook(classLoader: ClassLoader) : BaseHook(classLoader) {
                 }
             }
             // v8.28.0 - ?
-            runCatching { it.hookAfterMethod(instance.getPreBuiltConfigMethod(), hooker = hooker) }
+            val hooked = runCatching { it.hookAfterMethod(instance.getPreBuiltConfigMethod(), hooker = hooker) }.getOrNull() != null
             // ? - v8.48.0 ..
-            runCatching { it.hookAfterMethod(instance.getPreBuiltConfigMethod(), it, hooker = hooker) }
+            if (!hooked) {
+                runCatching { it.hookAfterMethod(instance.getPreBuiltConfigMethod(), it, hooker = hooker) }
+            }
         }
 
         // TypedContext
