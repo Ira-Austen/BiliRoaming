@@ -7,6 +7,7 @@ import android.app.AndroidAppHelper
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Bundle
 import android.text.style.ClickableSpan
 import android.text.style.LineBackgroundSpan
 import android.util.SparseArray
@@ -189,6 +190,7 @@ class BiliBiliPackage constructor(private val mClassLoader: ClassLoader, mContex
     val rewardAdClass by Weak { mHookInfo.rewardAd.class_ from mClassLoader }
     val tripleSpeedServiceClass by Weak { "com.bilibili.ship.theseus.united.player.TripleSpeedService\$runOldTripleSpeed\$1\$listener\$1\$onLongPress\$1" from mClassLoader }
     val storyPagerPlayerClass by Weak { mHookInfo.storyPagerPlayer.class_ from mClassLoader }
+    val videoDataSourceClass by Weak { mHookInfo.videoDataSource.class_ from mClassLoader }
 
     // Compose guard method，由 initHookInfo 中 DexHelper 查找并缓存到 hook info
     val composeGuardMethod by Weak {
@@ -396,6 +398,8 @@ class BiliBiliPackage constructor(private val mClassLoader: ClassLoader, mContex
     fun rewardFlag() = mHookInfo.rewardAd.rewardFlag.orNull
 
     fun addVideo() = mHookInfo.storyPagerPlayer.addVideo.orNull
+
+    fun videoDataSourceSetData() = mHookInfo.videoDataSource.setData.orNull
 
     private fun readHookInfo(context: Context): Configs.HookInfo {
         try {
@@ -2524,6 +2528,43 @@ class BiliBiliPackage constructor(private val mClassLoader: ClassLoader, mContex
                 }.firstOrNull() ?: return@storyPagerPlayer
 
                 addVideo = method { name = addVideoMethod.name }
+            }
+            videoDataSource = videoDataSource {
+                val biliVideoDetailClass =
+                    "tv.danmaku.bili.videopage.data.view.model.BiliVideoDetail".from(classloader)
+                        ?: return@videoDataSource
+                val ugcSeasonField = runCatchingOrNull {
+                    biliVideoDetailClass.getDeclaredField("ugcSeason")
+                } ?: return@videoDataSource
+                val detailIdx = dexHelper.encodeClassIndex(biliVideoDetailClass)
+                val bundleIdx = dexHelper.encodeClassIndex(Bundle::class.java)
+                val seasonCheckMethods = dexHelper.findMethodGettingField(
+                    dexHelper.encodeFieldIndex(ugcSeasonField),
+                    -1,
+                    1,
+                    "ZL",
+                    -1,
+                    longArrayOf(detailIdx),
+                    null,
+                    null,
+                    false
+                )
+                val setDataMethod = seasonCheckMethods.asSequence().mapNotNull { checkIdx ->
+                    dexHelper.findMethodInvoked(
+                        checkIdx,
+                        -1,
+                        2,
+                        "VLL",
+                        -1,
+                        longArrayOf(detailIdx, bundleIdx),
+                        null,
+                        null,
+                        true
+                    ).firstOrNull()?.let { dexHelper.decodeMethodIndex(it) as? Method }
+                }.firstOrNull() ?: return@videoDataSource
+
+                class_ = class_ { name = setDataMethod.declaringClass.name }
+                setData = method { name = setDataMethod.name }
             }
 
             dexHelper.close()

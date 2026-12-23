@@ -2,8 +2,18 @@ package me.iacn.biliroaming.hook
 
 import me.iacn.biliroaming.BiliBiliPackage.Companion.instance
 import me.iacn.biliroaming.utils.*
+import java.util.Collections
+import java.util.WeakHashMap
 
 class DynamicHook(classLoader: ClassLoader) : BaseHook(classLoader) {
+
+    private data class DynCommentInfo(
+        val dynType: Long,
+        val businessId: Long,
+        val dynId: Long,
+    )
+
+    private val dynCommentInfoMap = Collections.synchronizedMap(WeakHashMap<Any, DynCommentInfo>())
 
     private val dynamicMossV1 by Weak { "com.bapis.bilibili.app.dynamic.v1.DynamicMoss" from mClassLoader }
     private val dynamicMossV2 by Weak { "com.bapis.bilibili.app.dynamic.v2.DynamicMoss" from mClassLoader }
@@ -37,6 +47,7 @@ class DynamicHook(classLoader: ClassLoader) : BaseHook(classLoader) {
             || purifyUpNames.isNotEmpty() || purifyUidList.isNotEmpty() || rmBlocked
 
     override fun startHook() {
+        fixDynamicDetailComment()
         val hidden = sPrefs.getBoolean("hidden", false)
         if (hidden && (needFilterDynamic || removeTopicOfAll || removeUpOfAll || removeLiveOfAll)) {
             dynamicMossV2?.hookBeforeMethod(
@@ -216,6 +227,76 @@ class DynamicHook(classLoader: ClassLoader) : BaseHook(classLoader) {
         }
         idxList.reversed().forEach {
             contentList.removeAt(it)
+        }
+    }
+
+    private fun fixDynamicDetailComment() {
+        val viewModelClass =
+            "com.bilibili.bplus.followinglist.detail.DynamicDetailViewModel".findClassOrNull(mClassLoader)
+                ?: return
+        val dynDetailReplyClass =
+            "com.bapis.bilibili.app.dynamic.v2.DynDetailReply".findClassOrNull(mClassLoader)
+                ?: return
+        val fragmentActivityClass =
+            "androidx.fragment.app.FragmentActivity".findClassOrNull(mClassLoader)
+                ?: return
+
+        val parseDataMethod = viewModelClass.declaredMethods.firstOrNull {
+            it.parameterTypes.size == 1 &&
+                it.parameterTypes[0] == dynDetailReplyClass &&
+                List::class.java.isAssignableFrom(it.returnType)
+        } ?: return
+
+        val createCommentPageMethod = viewModelClass.declaredMethods.firstOrNull {
+            it.parameterTypes.size == 1 &&
+                it.parameterTypes[0] == fragmentActivityClass &&
+                it.returnType != Void.TYPE
+        } ?: return
+
+        parseDataMethod.hookAfterMethod { param ->
+            val reply = param.args[0] ?: return@hookAfterMethod
+            val extend = reply.callMethodOrNull("getItem")?.callMethodOrNull("getExtend")
+                ?: return@hookAfterMethod
+            val dynType = extend.callMethodOrNullAs<Long>("getDynType") ?: 0L
+            val businessId = extend.callMethodOrNullAs<String>("getBusinessId")?.toLongOrNull() ?: 0L
+            val dynId = extend.callMethodOrNullAs<String>("getDynIdStr")?.toLongOrNull() ?: 0L
+            dynCommentInfoMap[param.thisObject] = DynCommentInfo(dynType, businessId, dynId)
+        }
+
+        createCommentPageMethod.hookAfterMethod { param ->
+            val commentPage = param.result ?: return@hookAfterMethod
+            val activity = param.args[0] ?: return@hookAfterMethod
+            val getOidMethod = commentPage.javaClass.declaredMethods.firstOrNull {
+                it.parameterTypes.isEmpty() && it.returnType == Long::class.javaPrimitiveType
+            } ?: return@hookAfterMethod
+            val currentOid = runCatchingOrNull { getOidMethod.invoke(commentPage) as? Long }
+                ?: return@hookAfterMethod
+            if (currentOid > 0L) return@hookAfterMethod
+
+            val info = dynCommentInfoMap[param.thisObject] ?: return@hookAfterMethod
+            val (fixedOid, isDraw, isVideo) = when {
+                info.dynType == 2L && info.businessId > 0L -> Triple(info.businessId, true, false)
+                info.dynType == 8L && info.businessId > 0L -> Triple(info.businessId, false, true)
+                info.dynId > 0L -> Triple(info.dynId, false, false)
+                info.businessId > 0L -> Triple(info.businessId, false, false)
+                else -> return@hookAfterMethod
+            }
+            val ctor = commentPage.javaClass.constructors.firstOrNull {
+                it.parameterTypes.size == 6 &&
+                    it.parameterTypes[0] == fragmentActivityClass &&
+                    it.parameterTypes[1] == Long::class.javaPrimitiveType &&
+                    it.parameterTypes[2] == Boolean::class.javaPrimitiveType &&
+                    it.parameterTypes[3] == Boolean::class.javaPrimitiveType &&
+                    it.parameterTypes[4] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[5] == Int::class.javaPrimitiveType
+            } ?: return@hookAfterMethod
+
+            val cardType = info.dynType.toInt().takeIf { it > 0 } ?: -1
+            val fixedPage = runCatchingOrNull {
+                ctor.newInstance(activity, fixedOid, isDraw, isVideo, -1, cardType)
+            } ?: return@hookAfterMethod
+            Log.d("Fixed dynamic comment oid: dynType=${info.dynType}, businessId=${info.businessId}, dynId=${info.dynId} -> oid=$fixedOid, isDraw=$isDraw")
+            param.result = fixedPage
         }
     }
 }

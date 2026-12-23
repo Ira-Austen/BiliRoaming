@@ -341,6 +341,11 @@ message StoryPagerPlayer {
   optional Method addVideo = 2;
 }
 
+message VideoDataSource {
+  optional Class class = 1;
+  optional Method set_data = 2;
+}
+
 message HookInfo {
   int64 last_update_time = 1;
   optional MapIds map_ids = 2;
@@ -417,4 +422,5 @@ message HookInfo {
   optional StoryPagerPlayer storyPagerPlayer = 105;
   int32 generation = 106;
   optional Method compose_guard = 107;
+  optional VideoDataSource video_data_source = 108;
 }

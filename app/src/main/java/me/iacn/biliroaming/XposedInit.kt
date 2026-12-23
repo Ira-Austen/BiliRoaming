@@ -130,6 +130,7 @@ class XposedInit : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     startHook { StoryPlayerAdHook(lpparam.classLoader) }
                     startHook { LongPressSpeed(lpparam.classLoader) }
                     startHook { SkipVideoAd(lpparam.classLoader) }
+                    startHook { VideoPageSwitchHook(lpparam.classLoader) }
                 }
 
                 lpparam.processName.endsWith(":web") -> {
